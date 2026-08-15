@@ -187,10 +187,11 @@ def create_extension_router(*, data_dir: Path, facts_path: Path,
         # The popup needs to know WHY drafting didn't run, not just that it
         # didn't — report the state explicitly.
         settings = load_settings()
-        if not settings.anthropic_api_key:
+        if not settings.has_llm_credentials:
             drafting = {"enabled": False,
-                        "reason": "no ANTHROPIC_API_KEY loaded in the backend — "
-                                  "add it to .env and restart the dashboard"}
+                        "reason": "no Anthropic credentials loaded in the backend — "
+                                  "add ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN + "
+                                  "ANTHROPIC_BASE_URL) to .env and restart the dashboard"}
         elif not (req.company or req.jd):
             drafting = {"enabled": False,
                         "reason": "the page sent no company/JD context to ground a draft"}

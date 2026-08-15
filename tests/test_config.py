@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from job_agent.config import SearchProfile, SourceRef
+from job_agent.config import SearchProfile, Settings, SourceRef
 
 
 def _profile(**overrides) -> SearchProfile:
@@ -43,3 +43,22 @@ def test_max_seniority_rejects_unknown_level():
 def test_negative_experience_years_is_rejected():
     with pytest.raises(ValidationError):
         _profile(experience_years=-2)
+
+
+def test_has_llm_credentials_true_for_api_key():
+    assert Settings(anthropic_api_key="sk-ant-x").has_llm_credentials is True
+
+
+def test_has_llm_credentials_true_for_auth_token():
+    assert Settings(anthropic_auth_token="tok").has_llm_credentials is True
+
+
+def test_has_llm_credentials_false_when_neither_set():
+    assert Settings().has_llm_credentials is False
+
+
+def test_client_kwargs_omit_none_values():
+    kwargs = Settings(anthropic_auth_token="tok",
+                      anthropic_base_url="https://gw.example").anthropic_client_kwargs()
+    assert kwargs == {"auth_token": "tok", "base_url": "https://gw.example"}
+    assert "api_key" not in kwargs  # None filtered out so SDK env fallback still works

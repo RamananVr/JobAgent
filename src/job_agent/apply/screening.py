@@ -351,7 +351,7 @@ def make_llm_generate(settings) -> Callable[[str], str]:
     """The real prompt->text callable (same Haiku model/client style as scoring)."""
     import anthropic  # lazy, like scoring: importing this module needs no key
 
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    client = anthropic.Anthropic(**settings.anthropic_client_kwargs())
 
     def generate(prompt: str) -> str:
         resp = client.messages.create(

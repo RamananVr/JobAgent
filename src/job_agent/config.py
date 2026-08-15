@@ -83,8 +83,29 @@ class Settings(BaseModel):
     """Runtime settings from the environment."""
 
     anthropic_api_key: str | None = None
+    # Gateway auth: when there is no api_key, an Anthropic-compatible endpoint can
+    # be reached with a bearer auth_token + base_url (the same pair Claude Code
+    # uses). The SDK sends `Authorization: Bearer` instead of `x-api-key`.
+    anthropic_auth_token: str | None = None
+    anthropic_base_url: str | None = None
     model: str = DEFAULT_MODEL
     data_dir: Path = Path("data")
+
+    @property
+    def has_llm_credentials(self) -> bool:
+        """True if a real LLM call can be authenticated (api_key OR auth_token)."""
+        return bool(self.anthropic_api_key or self.anthropic_auth_token)
+
+    def anthropic_client_kwargs(self) -> dict[str, str]:
+        """Only-present kwargs for ``anthropic.Anthropic(**kwargs)``. Omitting a
+        key entirely lets the SDK fall back to its own env defaults; passing
+        ``None`` explicitly would override those, so we filter Nones out."""
+        kwargs = {
+            "api_key": self.anthropic_api_key,
+            "auth_token": self.anthropic_auth_token,
+            "base_url": self.anthropic_base_url,
+        }
+        return {k: v for k, v in kwargs.items() if v}
 
 
 def load_settings() -> Settings:
@@ -92,6 +113,8 @@ def load_settings() -> Settings:
     load_dotenv()  # loads .env from CWD if it exists; no-op otherwise
     return Settings(
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY") or None,
+        anthropic_auth_token=os.environ.get("ANTHROPIC_AUTH_TOKEN") or None,
+        anthropic_base_url=os.environ.get("ANTHROPIC_BASE_URL") or None,
         model=os.environ.get("JOB_AGENT_MODEL") or DEFAULT_MODEL,
         data_dir=Path(os.environ.get("JOB_AGENT_DATA_DIR", "data")),
     )

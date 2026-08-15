@@ -217,7 +217,7 @@ def _default_generate(system: str, user: str, settings: Settings) -> str:
     """Real Sonnet call (imported lazily so demo/tests need no SDK/key)."""
     import anthropic
 
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    client = anthropic.Anthropic(**settings.anthropic_client_kwargs())
     resp = client.messages.create(
         model=TAILOR_MODEL,
         max_tokens=8000,
@@ -258,8 +258,9 @@ def tailor_resume(
     elif generate is not None:
         raw = generate(system, user, settings)
     else:
-        if settings is None or not settings.anthropic_api_key:
-            raise ValueError("A real tailoring run needs Settings with an ANTHROPIC_API_KEY.")
+        if settings is None or not settings.has_llm_credentials:
+            raise ValueError("A real tailoring run needs Settings with Anthropic "
+                             "credentials (ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN).")
         raw = _default_generate(system, user, settings)
 
     resume_text, notes = split_notes(raw)

@@ -142,5 +142,5 @@ def score_jobs(
     Anthropic client, constructed lazily so importing this module needs no key)."""
     if client is None:
         import anthropic  # imported lazily so --demo / tests need no SDK key
-        client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+        client = anthropic.Anthropic(**settings.anthropic_client_kwargs())
     return [score_one(client, settings.model, job, profile, method=method) for job in jobs]
