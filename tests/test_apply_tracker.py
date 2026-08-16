@@ -13,6 +13,7 @@ from job_agent.apply.answer_bank import AnswerBank, Contact
 from job_agent.apply.prompt_io import ScriptedIO
 from job_agent.apply.tracker import (
     ApplicationRecord,
+    applied_markers,
     load_applications,
     record_attempt,
     update_status,
@@ -30,7 +31,6 @@ def _record(**kw) -> ApplicationRecord:
 
 
 # --- the log file -----------------------------------------------------------------
-
 def test_record_attempt_appends_and_round_trips(tmp_path):
     log = tmp_path / "applications.json"
     record_attempt(log, _record())
@@ -63,6 +63,24 @@ def test_missing_or_corrupt_log_reads_as_empty(tmp_path):
 def test_record_status_is_validated():
     with pytest.raises(ValueError):
         _record(status="on-fire")
+
+
+def test_queued_status_round_trips(tmp_path):
+    log = tmp_path / "apps.json"
+    attempt = record_attempt(log, _record(job_id="q1", status="paused"))
+    update_status(log, attempt, "queued", "left unfilled: Password — credential field")
+    (rec,) = load_applications(log)
+    assert rec.status == "queued"
+    assert "credential" in rec.reason
+
+
+def test_queued_counts_as_in_flight_so_it_is_not_reattempted(tmp_path):
+    log = tmp_path / "apps.json"
+    record_attempt(log, _record(job_id="q1", company="Acme", title="ML Engineer",
+                                status="queued"))
+    markers = applied_markers(log)
+    assert "q1" in markers["ids"]
+    assert ("acme", "ml engineer") in markers["pairs"]
 
 
 # --- one record per JOB: re-applying updates, never duplicates -----------------------
