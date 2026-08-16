@@ -17,9 +17,12 @@ Two pieces:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from collections.abc import Callable, Sequence
 
+from job_agent.apply.answer_bank import AnswerBank, Contact
 from job_agent.apply.filler import FillPlan
 from job_agent.apply.handoff import Blocker
 
@@ -57,3 +60,180 @@ def auto_decide(plan: FillPlan, blockers: Sequence[Blocker] = ()) -> AutoDecisio
                             reason="left unfilled: " + "; ".join(parts))
 
     return AutoDecision(submit=True)
+
+
+# --------------------------------------------------------------------------
+# Batch orchestrator
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class JobRef:
+    """One job to attempt, from a prior search (data/last_search.json)."""
+
+    job_id: str
+    apply_url: str
+    company: str = ""
+    title: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class AutoBatchConfig:
+    """Inputs for an unattended batch run.
+
+    ``submit_flag`` and ``unattended_ack`` are the DOUBLE opt-in: a real submit
+    happens only when BOTH are True. Missing either → dry-run (decide + log what
+    it WOULD do, send nothing). This mirrors the interactive flow's ``--submit``
+    lock and adds a second, unattended-specific confirmation.
+    """
+
+    jobs: Sequence[JobRef]
+    bank: AnswerBank
+    contact: Contact
+    submit_flag: bool = False
+    unattended_ack: bool = False
+    limit: int = 10
+    out_dir: Path = field(default_factory=lambda: Path("data/apply"))
+    applications_log: Path = field(default_factory=lambda: Path("data/applications.json"))
+    #: Resolve the tailored resume PDF for a job, or None. The CLI supplies one
+    #: that knows the candidate's name; the default finds nothing, so a job with a
+    #: required resume field is queued rather than submitted without one.
+    resume_resolver: "Callable[[JobRef], Path | None]" = lambda job: None
+
+    @property
+    def is_live(self) -> bool:
+        """True only when both opt-in locks are satisfied."""
+        return bool(self.submit_flag and self.unattended_ack)
+
+
+@dataclass(frozen=True)
+class AutoResult:
+    """Per-job outcome of a batch run."""
+
+    job_id: str
+    status: str          # "submitted" | "queued" | "dry_run" | "skipped" | "failed"
+    reason: str = ""
+
+
+#: A fill seam returns (plan, blockers) for a job. Injectable so tests need no
+#: browser; the default opens a real headless page.
+FillFn = Callable[[JobRef, "AutoBatchConfig"], tuple[FillPlan, Sequence[Blocker]]]
+#: A submit seam performs the real two-lock submit and returns its status string.
+SubmitFn = Callable[[JobRef, FillPlan, "AutoBatchConfig"], str]
+
+
+def run_auto_batch(cfg: AutoBatchConfig, *, fill_fn: FillFn | None = None,
+                   submit_fn: SubmitFn | None = None) -> list[AutoResult]:
+    """Drive each job through fill → auto_decide → (submit | queue), unattended.
+
+    Safety properties:
+      - **Idempotent**: jobs already in flight (see ``applied_markers``) are
+        skipped, so re-runs never double-submit.
+      - **Isolated**: a crash on one job is logged ``failed`` and the loop
+        continues — one bad form never aborts the batch.
+      - **Gated**: submit only when ``auto_decide`` says clean AND ``cfg.is_live``;
+        otherwise the job is queued (blocked) or dry-run (opt-in missing).
+      - **Capped**: at most ``cfg.limit`` jobs are attempted.
+    """
+    from job_agent.apply.tracker import (
+        ApplicationRecord, applied_markers, record_attempt, update_status,
+    )
+
+    fill_fn = fill_fn or _default_fill
+    submit_fn = submit_fn or _default_submit
+
+    markers = applied_markers(cfg.applications_log)
+    results: list[AutoResult] = []
+    attempted = 0
+
+    for job in cfg.jobs:
+        if attempted >= cfg.limit:
+            break
+        if _already_in_flight(job, markers):
+            results.append(AutoResult(job.job_id, "skipped",
+                                      "already applied/queued — not re-attempted"))
+            continue
+
+        attempted += 1
+        label = job.company or job.title or job.job_id
+        attempt_id = record_attempt(cfg.applications_log, ApplicationRecord(
+            company=job.company or label, title=job.title, job_id=job.job_id,
+            date=datetime.now(timezone.utc).isoformat(), source=job.source,
+            status="paused", reason="unattended run in progress"))
+
+        try:
+            plan, blockers = fill_fn(job, cfg)
+            decision = auto_decide(plan, blockers)
+            if not decision.submit:
+                update_status(cfg.applications_log, attempt_id, "queued", decision.reason)
+                results.append(AutoResult(job.job_id, "queued", decision.reason))
+                continue
+
+            if not cfg.is_live:
+                reason = "dry-run: clean, would submit (double opt-in not set)"
+                update_status(cfg.applications_log, attempt_id, "paused", reason)
+                results.append(AutoResult(job.job_id, "dry_run", reason))
+                continue
+
+            status = submit_fn(job, plan, cfg)
+            update_status(cfg.applications_log, attempt_id, status,
+                          "unattended submit")
+            results.append(AutoResult(job.job_id, status, "unattended submit"))
+        except Exception as exc:  # one bad job must never abort the batch
+            update_status(cfg.applications_log, attempt_id, "failed",
+                          f"unattended run crashed: {type(exc).__name__}: {exc}")
+            results.append(AutoResult(job.job_id, "failed", str(exc)))
+
+    return results
+
+
+def _already_in_flight(job: JobRef, markers: dict) -> bool:
+    import re
+    if job.job_id and str(job.job_id) in markers["ids"]:
+        return True
+    key = lambda t: re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+    return bool(job.company and job.title
+                and (key(job.company), key(job.title)) in markers["pairs"])
+
+
+def _default_fill(job: JobRef, cfg: AutoBatchConfig) -> tuple[FillPlan, Sequence[Blocker]]:
+    """Real fill seam: open a headless page, read + plan the form, detect blockers.
+
+    Imported lazily so tests and non-apply commands never need Playwright. The
+    tailored resume is looked up from ``cfg.resume_dir`` by the project's filename
+    convention; if none exists the resume field simply stays unfilled and
+    ``auto_decide`` queues the job — never submits without a resume.
+    """
+    from job_agent.apply.browser import open_browser
+    from job_agent.apply.filler import build_fill_plan
+    from job_agent.apply.form_reader import read_form
+    from job_agent.apply.handoff import detect_blockers
+
+    resume = cfg.resume_resolver(job)
+    with open_browser(headless=True) as page:
+        page.goto(job.apply_url, wait_until="load")
+        blockers = detect_blockers(page.inner_text("body"))
+        if blockers:
+            return FillPlan(), blockers
+        fields = read_form(page)
+        plan = build_fill_plan(fields, cfg.bank, cfg.contact, resume)
+        return plan, ()
+
+
+def _default_submit(job: JobRef, plan: FillPlan, cfg: AutoBatchConfig) -> str:
+    """Real submit seam: fill the live form and run the existing two-lock submit."""
+    from job_agent.apply.browser import open_browser
+    from job_agent.apply.filler import apply_plan
+    from job_agent.apply.review import Decision, ReviewOutcome
+    from job_agent.apply.submit import run_submit
+
+    with open_browser(headless=True) as page:
+        page.goto(job.apply_url, wait_until="load")
+        for _ in apply_plan(page, plan):
+            pass  # a live-fill failure here would have been queued by auto_decide
+        outcome = ReviewOutcome(Decision.APPROVE, plan)
+        result = run_submit(page, plan, outcome, submit_flag=cfg.submit_flag,
+                            submit_selector="button[type='submit'], input[type='submit'], button#submit",
+                            screenshot_dir=Path(cfg.out_dir), job_label=job.company or job.job_id)
+    return "submitted" if result.did_submit else "paused"
