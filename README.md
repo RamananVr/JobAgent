@@ -38,9 +38,9 @@ your keywords and location, and spends an LLM call only on those survivors.
 
 ## Quick start
 
-The CLI has six subcommands — `search`, `tailor`, `apply`, `applications`,
-`dashboard`, and `discover`. A bare invocation with no subcommand defaults to
-`search`.
+The CLI has seven subcommands — `search`, `tailor`, `apply`, `auto`,
+`applications`, `dashboard`, and `discover`. A bare invocation with no
+subcommand defaults to `search`.
 
 ### Demo mode — no API key, no network
 
@@ -81,6 +81,7 @@ python -m job_agent search                            # fetch, filter, score, ra
 python -m job_agent tailor --job <ID>                 # tailor your resume to a match
 python -m job_agent apply  --job <ID>                 # assisted apply (dry-run by default)
 python -m job_agent apply  --job <ID> --submit        # real submit (still needs your OK)
+python -m job_agent auto                              # UNATTENDED batch (dry-run by default)
 python -m job_agent dashboard                         # local web UI + extension backend
 python -m job_agent applications                      # the tracked log of every attempt
 python -m job_agent discover                          # grow the board list (see below)
@@ -260,6 +261,52 @@ Scope: Greenhouse / Lever / Ashby embedded forms are fully fillable; for Workday
 account creation. Playwright drives the browser (`playwright install chromium`
 once). The pure logic (classification, mapping, gates, blocker detection) is
 fully unit-tested with no browser; only the thin driver touches Playwright.
+
+## Unattended auto-apply (`auto`)
+
+`python -m job_agent auto` runs the whole apply flow with **no per-job review**:
+for each job in the last search it tailors, opens the form, fills it, and then a
+pure safety gate (`auto_decide`) decides — submit the clean ones, **queue** the
+rest for you.
+
+**A job auto-submits only if it is completely clean:** no page blocker (login /
+account / captcha) and *nothing left unfilled*. Because every value the filler
+plans comes from a grounded source (answer bank / career facts / an
+honesty-gate-passing draft) and anything it cannot ground honestly — consent,
+credentials, EEO, "why do you want to work here", any off-book question — is left
+unfilled, the gate reduces to: **grounded-and-complete → submit; otherwise
+queue.** Blocked jobs are recorded with status `queued` (visible in
+`applications` and the dashboard) for you to finish by hand. Nothing is ever
+faked, no captcha is solved, no consent box is ticked.
+
+**Double opt-in.** Real submission needs BOTH flags:
+
+```bash
+python -m job_agent auto                                          # DRY-RUN: fills + decides + logs, sends nothing
+python -m job_agent auto --submit --yes-i-understand-unattended   # real unattended submit
+python -m job_agent auto --limit 5                                # hard cap per batch (default 10)
+```
+
+Missing either flag → dry-run. Re-runs are safe: a job already submitted or
+queued is skipped (idempotent), and a crash on one job is logged `failed` while
+the batch continues.
+
+### Scheduling it
+
+`scripts/schedule_auto.ps1` registers a Windows Task Scheduler job that runs
+`search` then `auto` daily. It is created **disabled and in dry-run mode** on
+purpose — inspect a few dry-runs, then enable real submission yourself:
+
+```powershell
+.\scripts\schedule_auto.ps1                     # dry-run daily task, created disabled
+.\scripts\schedule_auto.ps1 -Live -Limit 5      # real submit, max 5/day (re-run to switch)
+Enable-ScheduledTask -TaskName job-agent-auto-apply
+```
+
+> **Note.** Unattended submit sends real applications under your name with no
+> human glance. The safeguards (grounded-only, queue-don't-bypass, dry-run-first,
+> per-batch cap, idempotency) shrink the risk of a wrong submission but do not
+> eliminate it. Turn on live mode only after reviewing dry-run output.
 
 ## Dashboard + Chrome extension
 
