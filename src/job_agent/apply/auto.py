@@ -209,9 +209,9 @@ def _default_fill(job: JobRef, cfg: AutoBatchConfig) -> tuple[FillPlan, Sequence
     """Real fill seam: open a headless page, read + plan the form, detect blockers.
 
     Imported lazily so tests and non-apply commands never need Playwright. The
-    tailored resume is looked up from ``cfg.resume_dir`` by the project's filename
-    convention; if none exists the resume field simply stays unfilled and
-    ``auto_decide`` queues the job — never submits without a resume.
+    tailored resume is resolved via ``cfg.resume_resolver``; if it returns None
+    the resume field stays unfilled and ``auto_decide`` queues the job — it is
+    never submitted without a resume.
     """
     from job_agent.apply.browser import open_browser
     from job_agent.apply.filler import build_fill_plan
@@ -230,7 +230,13 @@ def _default_fill(job: JobRef, cfg: AutoBatchConfig) -> tuple[FillPlan, Sequence
 
 
 def _default_submit(job: JobRef, plan: FillPlan, cfg: AutoBatchConfig) -> str:
-    """Real submit seam: fill the live form and run the existing two-lock submit."""
+    """Real submit seam: fill the live form and run the existing two-lock submit.
+
+    If any planned field fails to enter on the live page (``apply_plan`` returns
+    it), the form is now partially filled — a required field could be blank — so
+    we ABORT without clicking submit and return ``"queued"``. Submitting a
+    partial application unattended is exactly the failure this guards against.
+    """
     from job_agent.apply.browser import open_browser
     from job_agent.apply.filler import apply_plan
     from job_agent.apply.review import Decision, ReviewOutcome
@@ -238,8 +244,9 @@ def _default_submit(job: JobRef, plan: FillPlan, cfg: AutoBatchConfig) -> str:
 
     with open_browser(headless=True) as page:
         page.goto(job.apply_url, wait_until="load")
-        for _ in apply_plan(page, plan):
-            pass  # a live-fill failure here would have been queued by auto_decide
+        failed = apply_plan(page, plan)
+        if failed:
+            return "queued"  # a planned field didn't land — never submit a partial form
         outcome = ReviewOutcome(Decision.APPROVE, plan)
         result = run_submit(page, plan, outcome, submit_flag=cfg.submit_flag,
                             submit_selector="button[type='submit'], input[type='submit'], button#submit",

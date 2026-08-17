@@ -133,3 +133,69 @@ def test_limit_caps_the_batch(tmp_path):
     results = run_auto_batch(_cfg(tmp_path, jobs, limit=2),
                              fill_fn=rec.fill, submit_fn=rec.submit)
     assert len(rec.submitted) == 2                # hard cap honored
+
+
+# --- the real submit seam must never click submit on a partially-filled form ---
+
+class _FakeBrowserCM:
+    """Context manager standing in for open_browser(headless=...)."""
+
+    def __init__(self):
+        self.page = _FakeSubmitPage()
+
+    def __enter__(self):
+        return self.page
+
+    def __exit__(self, *a):
+        return False
+
+
+class _FakeSubmitPage:
+    def __init__(self):
+        self.goto_called = False
+
+    def goto(self, url, wait_until=None):
+        self.goto_called = True
+
+
+def test_default_submit_does_not_submit_when_a_planned_field_fails(tmp_path, monkeypatch):
+    """If apply_plan reports a fill that failed on the live page, the unattended
+    submit seam must NOT click submit — a required field could be blank."""
+    from job_agent.apply import auto as auto_mod
+    import job_agent.apply.browser as browser_mod
+    import job_agent.apply.filler as filler_mod
+    import job_agent.apply.submit as submit_mod
+
+    monkeypatch.setattr(browser_mod, "open_browser", lambda headless=True: _FakeBrowserCM())
+
+    # apply_plan returns the fills that FAILED — simulate one failure.
+    failed_fill = PlannedFill(FormField("#email", FieldType.TEXT, "Email", required=True),
+                              "j@example.com", "career_facts.email")
+    monkeypatch.setattr(filler_mod, "apply_plan", lambda page, plan: (failed_fill,))
+
+    submit_calls = []
+    monkeypatch.setattr(submit_mod, "run_submit",
+                        lambda *a, **k: submit_calls.append(a))
+
+    status = auto_mod._default_submit(_job("j1"), _clean_plan(), _cfg(tmp_path, [_job("j1")]))
+
+    assert submit_calls == []                      # NEVER clicked submit
+    assert status == "queued"                      # reported as not sent, left for a human
+
+
+def test_default_submit_clicks_when_all_fields_land(tmp_path, monkeypatch):
+    """The happy path: no failed fills → the two-lock submit runs."""
+    from job_agent.apply import auto as auto_mod
+    import job_agent.apply.browser as browser_mod
+    import job_agent.apply.filler as filler_mod
+    import job_agent.apply.submit as submit_mod
+
+    monkeypatch.setattr(browser_mod, "open_browser", lambda headless=True: _FakeBrowserCM())
+    monkeypatch.setattr(filler_mod, "apply_plan", lambda page, plan: ())  # nothing failed
+
+    class _Result:
+        did_submit = True
+    monkeypatch.setattr(submit_mod, "run_submit", lambda *a, **k: _Result())
+
+    status = auto_mod._default_submit(_job("j1"), _clean_plan(), _cfg(tmp_path, [_job("j1")]))
+    assert status == "submitted"
