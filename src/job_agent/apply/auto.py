@@ -39,8 +39,11 @@ class AutoDecision:
 def auto_decide(plan: FillPlan, blockers: Sequence[Blocker] = ()) -> AutoDecision:
     """Decide whether ``plan`` may be submitted unattended. Pure — no browser/IO.
 
-    Submit only if BOTH hold:
-      - no page blocker (login / account / captcha) was detected, and
+    Submit only if ALL hold:
+      - no page blocker (login / account / captcha) was detected,
+      - at least one field was actually filled (a wholly empty plan means the
+        form was never read — e.g. the real application is behind an "Apply"
+        click — and must never be treated as a clean submit), and
       - nothing was left unfilled (every field is grounded; anything the
         pipeline could not honestly fill — consent, credential, EEO, free-text,
         no-match — is in ``plan.unfilled`` and forces a queue).
@@ -58,6 +61,11 @@ def auto_decide(plan: FillPlan, blockers: Sequence[Blocker] = ()) -> AutoDecisio
         parts = [f"{u.field.describe()} — {u.reason}" for u in lead]
         return AutoDecision(submit=False,
                             reason="left unfilled: " + "; ".join(parts))
+
+    if not plan.planned:
+        return AutoDecision(submit=False,
+                            reason="no fields were filled — the application form was "
+                                   "not read (it may be behind an 'Apply' click)")
 
     return AutoDecision(submit=True)
 

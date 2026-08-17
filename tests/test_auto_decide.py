@@ -98,3 +98,11 @@ def test_reason_names_the_blocking_field_or_blocker():
     )
     reason = auto_decide(plan, blockers=()).reason
     assert "Describe a project" in reason  # names the field so a human knows what to finish
+
+
+def test_empty_plan_never_submits():
+    """A plan with nothing planned means the form was not actually read (e.g. the
+    apply form is behind an 'Apply' click). Must queue, never submit."""
+    decision = auto_decide(FillPlan(planned=(), unfilled=()), blockers=())
+    assert decision.submit is False
+    assert "no fields" in decision.reason.lower() or "empty" in decision.reason.lower()
