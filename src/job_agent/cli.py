@@ -12,6 +12,7 @@ For back-compat, a bare invocation with no subcommand defaults to `search`
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import tempfile
@@ -63,7 +64,7 @@ from job_agent.tailor.verify import (
     verify_pdf,
 )
 
-SUBCOMMANDS = {"search", "tailor", "apply", "applications", "dashboard", "discover"}
+SUBCOMMANDS = {"search", "tailor", "apply", "auto", "applications", "dashboard", "discover"}
 DEMO_DIR = Path(__file__).resolve().parent / "tailor" / "demo"
 
 _VERDICT_STYLE = {"strong": "bold green", "possible": "yellow", "skip": "dim", "unscored": "red"}
@@ -484,6 +485,74 @@ def cmd_apply(console: Console, args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+#  auto  (unattended batch: fill + submit clean jobs, queue the rest)
+# --------------------------------------------------------------------------- #
+
+def cmd_auto(console: Console, args: argparse.Namespace) -> int:
+    from job_agent.apply.answer_bank import load_answer_bank, resolve_contact
+    from job_agent.apply.auto import AutoBatchConfig, JobRef, run_auto_batch
+
+    settings = load_settings()
+    live = bool(args.submit and args.yes_i_understand_unattended)
+    if not live:
+        console.print("[yellow]DRY RUN[/yellow] — the unattended run will fill + decide + log "
+                      "what it WOULD submit, but send nothing. Pass BOTH [bold]--submit[/bold] "
+                      "and [bold]--yes-i-understand-unattended[/bold] to enable real submission.\n")
+
+    search_path = settings.data_dir / "last_search.json"
+    if not search_path.exists():
+        console.print("[red]No data/last_search.json.[/red] Run `search` first.")
+        return 2
+    records = json.loads(search_path.read_text()).get("jobs", {})
+    if not records:
+        console.print("[yellow]No jobs in the last search.[/yellow]")
+        return 0
+
+    try:
+        facts = load_career_facts(args.facts)
+        bank = load_answer_bank(args.answers)
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 2
+    contact = resolve_contact(facts, bank)
+
+    jobs = []
+    for rec in records.values():
+        url = resolve_apply_url(rec)
+        if not url:
+            continue  # nothing to open — skip silently, it can't be applied to
+        jobs.append(JobRef(job_id=str(rec.get("id", "")), apply_url=url,
+                           company=rec.get("company", ""), title=rec.get("title", ""),
+                           source=rec.get("source", "")))
+
+    def resolve_resume(job: JobRef) -> Path | None:
+        return _find_tailored_resume(None, Path(args.tailor_out), facts,
+                                     {"title": job.title, "company": job.company})
+
+    cfg = AutoBatchConfig(
+        jobs=jobs, bank=bank, contact=contact,
+        submit_flag=bool(args.submit), unattended_ack=bool(args.yes_i_understand_unattended),
+        limit=args.limit, out_dir=Path(args.out_dir),
+        applications_log=settings.data_dir / "applications.json",
+        resume_resolver=resolve_resume,
+    )
+    results = run_auto_batch(cfg)
+
+    submitted = [r for r in results if r.status == "submitted"]
+    queued = [r for r in results if r.status == "queued"]
+    dry = [r for r in results if r.status == "dry_run"]
+    skipped = [r for r in results if r.status == "skipped"]
+    failed = [r for r in results if r.status == "failed"]
+    console.print(f"\nAuto run: [green]{len(submitted)} submitted[/green], "
+                  f"[yellow]{len(queued)} queued[/yellow], "
+                  f"{len(dry)} would-submit (dry-run), {len(skipped)} skipped, "
+                  f"[red]{len(failed)} failed[/red].")
+    for r in queued + dry:
+        console.print(f"  [dim]{r.status}[/dim] {r.job_id}: {r.reason}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 #  applications  (the gitignored apply-attempt log, as a table)
 # --------------------------------------------------------------------------- #
 
@@ -644,6 +713,22 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--log", default="data/applications.json",
                     help="Path to the (gitignored) applications log.")
 
+    au = sub.add_parser("auto",
+                        help="UNATTENDED batch: fill + submit clean jobs, queue the rest.")
+    au.add_argument("--limit", type=int, default=10,
+                    help="Max jobs to attempt in one batch (hard cap). Default 10.")
+    au.add_argument("--submit", action="store_true",
+                    help="Opt-in lock 1 of 2 for real submission.")
+    au.add_argument("--yes-i-understand-unattended", action="store_true",
+                    dest="yes_i_understand_unattended",
+                    help="Opt-in lock 2 of 2. Without BOTH, the run is a dry-run.")
+    au.add_argument("--answers", default="data/answer_bank.yaml", help="Answer bank YAML.")
+    au.add_argument("--facts", default="data/career_facts.yaml", help="Career facts YAML.")
+    au.add_argument("--tailor-out", default="data/output", dest="tailor_out",
+                    help="Where tailored resumes are written (for auto-detect).")
+    au.add_argument("--out-dir", default="data/apply", help="Where to write logs/screenshots.")
+    au.add_argument("--profile", default="search_profile.yaml")
+
     d = sub.add_parser("dashboard", help="Local web dashboard (binds 127.0.0.1 only).")
     d.add_argument("--port", type=int, default=8642)
     d.add_argument("--profile", default="search_profile.yaml")
@@ -668,7 +753,7 @@ def main(argv: list[str] | None = None) -> int:
         argv = ["search"] + argv
     args = _build_parser().parse_args(argv)
     console = Console()
-    dispatch = {"tailor": cmd_tailor, "apply": cmd_apply,
+    dispatch = {"tailor": cmd_tailor, "apply": cmd_apply, "auto": cmd_auto,
                 "applications": cmd_applications, "dashboard": cmd_dashboard,
                 "discover": cmd_discover}
     handler = dispatch.get(args.command, cmd_search)

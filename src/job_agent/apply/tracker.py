@@ -21,11 +21,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-#: Run statuses (written by run_apply): submitted — really sent; paused —
-#: awaiting the human (dry-run, skipped, mid-run); failed — the run crashed.
+#: Run statuses (written by run_apply / run_auto_batch): submitted — really sent;
+#: paused — awaiting the human (dry-run, skipped, mid-run); queued — the
+#: unattended run left it for a human to finish (blocker or ungrounded field);
+#: failed — the run crashed.
 #: User statuses (set from the dashboard): saved → applied → interviewing →
 #: offer / rejected.
-Status = Literal["submitted", "paused", "failed",
+Status = Literal["submitted", "paused", "queued", "failed",
                  "saved", "applied", "interviewing", "offer", "rejected"]
 
 
@@ -116,9 +118,11 @@ def update_status(path: str | Path, attempt_id: str, status: Status,
 
 
 #: A job with one of these statuses has an application in flight — search views
-#: hide it (re-applying would be a duplicate). "rejected"/"saved"/"paused" stay
-#: visible: nothing was successfully applied, or the human may want to retry.
-APPLIED_STATUSES = frozenset({"applied", "submitted", "interviewing", "offer"})
+#: hide it (re-applying would be a duplicate) and the unattended run skips it.
+#: "queued" is included so the auto-run never re-processes a job it already left
+#: for the human. "rejected"/"saved"/"paused" stay visible: nothing was
+#: successfully applied, or the human may want to retry.
+APPLIED_STATUSES = frozenset({"applied", "submitted", "queued", "interviewing", "offer"})
 
 
 def _match_key(text: str) -> str:
