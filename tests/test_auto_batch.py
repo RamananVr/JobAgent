@@ -199,3 +199,60 @@ def test_default_submit_clicks_when_all_fields_land(tmp_path, monkeypatch):
 
     status = auto_mod._default_submit(_job("j1"), _clean_plan(), _cfg(tmp_path, [_job("j1")]))
     assert status == "submitted"
+
+
+# --- the real fill seam: blockers short-circuit; otherwise read + plan the form ---
+
+def test_default_fill_returns_blockers_without_reading_the_form(tmp_path, monkeypatch):
+    """A page blocker (login/captcha) must short-circuit: return blockers and an
+    empty plan, never call read_form/build_fill_plan."""
+    from job_agent.apply import auto as auto_mod
+    import job_agent.apply.browser as browser_mod
+    import job_agent.apply.form_reader as reader_mod
+    import job_agent.apply.handoff as handoff_mod
+
+    monkeypatch.setattr(browser_mod, "open_browser", lambda headless=True: _FakeBrowserCM())
+    monkeypatch.setattr(handoff_mod, "detect_blockers",
+                        lambda text: (Blocker(BlockerKind.LOGIN, "matched 'sign in'"),))
+
+    read_called = []
+    monkeypatch.setattr(reader_mod, "read_form",
+                        lambda page: read_called.append(True) or ())
+
+    # give the fake page an inner_text so detect_blockers input exists
+    monkeypatch.setattr(_FakeSubmitPage, "inner_text", lambda self, sel: "please sign in",
+                        raising=False)
+
+    plan, blockers = auto_mod._default_fill(_job("j1"), _cfg(tmp_path, [_job("j1")]))
+    assert read_called == []                        # never read the form behind a blocker
+    assert len(blockers) == 1
+    assert not plan.planned and not plan.unfilled   # empty plan
+
+
+def test_default_fill_builds_plan_when_no_blockers(tmp_path, monkeypatch):
+    """No blockers → read the form and build a fill plan from the answer bank."""
+    from job_agent.apply import auto as auto_mod
+    import job_agent.apply.browser as browser_mod
+    import job_agent.apply.filler as filler_mod
+    import job_agent.apply.form_reader as reader_mod
+    import job_agent.apply.handoff as handoff_mod
+
+    monkeypatch.setattr(browser_mod, "open_browser", lambda headless=True: _FakeBrowserCM())
+    monkeypatch.setattr(handoff_mod, "detect_blockers", lambda text: ())
+    monkeypatch.setattr(_FakeSubmitPage, "inner_text", lambda self, sel: "apply now",
+                        raising=False)
+
+    sentinel_fields = (FormField("#email", FieldType.TEXT, "Email"),)
+    monkeypatch.setattr(reader_mod, "read_form", lambda page: sentinel_fields)
+
+    seen = {}
+    def fake_build(fields, bank, contact, resume):
+        seen["fields"] = fields
+        seen["resume"] = resume
+        return _clean_plan()
+    monkeypatch.setattr(filler_mod, "build_fill_plan", fake_build)
+
+    plan, blockers = auto_mod._default_fill(_job("j1"), _cfg(tmp_path, [_job("j1")]))
+    assert blockers == ()
+    assert seen["fields"] is sentinel_fields        # the read fields flow into the plan
+    assert plan.planned                             # a plan was built

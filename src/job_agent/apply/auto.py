@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from collections.abc import Callable, Sequence
 
 from job_agent.apply.answer_bank import AnswerBank, Contact
@@ -115,12 +116,16 @@ class AutoBatchConfig:
         return bool(self.submit_flag and self.unattended_ack)
 
 
+#: Per-job outcome states of a batch run.
+AutoStatus = Literal["submitted", "queued", "dry_run", "skipped", "failed"]
+
+
 @dataclass(frozen=True)
 class AutoResult:
     """Per-job outcome of a batch run."""
 
     job_id: str
-    status: str          # "submitted" | "queued" | "dry_run" | "skipped" | "failed"
+    status: AutoStatus
     reason: str = ""
 
 
@@ -197,12 +202,11 @@ def run_auto_batch(cfg: AutoBatchConfig, *, fill_fn: FillFn | None = None,
 
 
 def _already_in_flight(job: JobRef, markers: dict) -> bool:
-    import re
+    from job_agent.apply.tracker import _match_key
     if job.job_id and str(job.job_id) in markers["ids"]:
         return True
-    key = lambda t: re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
     return bool(job.company and job.title
-                and (key(job.company), key(job.title)) in markers["pairs"])
+                and (_match_key(job.company), _match_key(job.title)) in markers["pairs"])
 
 
 def _default_fill(job: JobRef, cfg: AutoBatchConfig) -> tuple[FillPlan, Sequence[Blocker]]:
